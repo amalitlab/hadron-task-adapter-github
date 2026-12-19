@@ -66,6 +66,19 @@ type Config struct {
 	// MaxPagesPerRepository bounds the tracker read (100 issues a page); 0 is
 	// the default of 20. A repository past it is refused, never listed in part.
 	MaxPagesPerRepository int `json:"maxPagesPerRepository"`
+	// OwnerAliases maps a former GitHub owner to its current one (an organization
+	// that was renamed): {"old-org": "new-org"}. Every repository the adapter is
+	// handed (the config's list, an externalId, a reference) is compared and read
+	// under the current owner, so one repository never counts as two. GitHub's API
+	// answers 404 for the former owner, so reads always use the current one.
+	OwnerAliases map[string]string `json:"ownerAliases"`
+	// ExternalIDOwner, when set, is the owner written into the externalIds the
+	// adapter issues (list-untracked, changed-since, get, normalize). It must be a
+	// current owner or one of the aliases. Hadron matches held tasks by the exact
+	// externalId, so after a rename the issued ids keep the owner the stored tasks
+	// carry (the former one) until those tasks are re-pointed: a tracked issue is
+	// then never listed again. Unset, ids carry the owner GitHub reports.
+	ExternalIDOwner string `json:"externalIdOwner"`
 }
 
 // DefaultMaxPages is the read bound per repository when the config sets none.
@@ -111,6 +124,9 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) normalize() error {
+	if err := c.normalizeOwners(); err != nil {
+		return err
+	}
 	if len(c.Repositories) == 0 {
 		return errors.New("repositories is empty: name at least one owner/name")
 	}
@@ -120,8 +136,9 @@ func (c *Config) normalize() error {
 		if !validRepo(r) {
 			return fmt.Errorf("repositories[%d] %q is not owner/name", i, c.Repositories[i])
 		}
+		r = c.canonRepo(r) // a former owner is read under the current one
 		if seen[r] {
-			return fmt.Errorf("repositories lists %q twice", r)
+			return fmt.Errorf("repositories lists %q twice (a former owner and its current one are the same repository)", r)
 		}
 		seen[r] = true
 		c.Repositories[i] = r
@@ -154,7 +171,7 @@ func (c *Config) normalize() error {
 		if !validRepo(d) {
 			return fmt.Errorf("defaultRepository %q is not owner/name", c.DefaultRepository)
 		}
-		c.DefaultRepository = d
+		c.DefaultRepository = c.canonRepo(d)
 	}
 	if c.MaxPagesPerRepository < 0 {
 		return errors.New("maxPagesPerRepository cannot be negative")
@@ -189,7 +206,7 @@ func (c *Config) maxPages() int {
 }
 
 func (c *Config) inRepositories(repo string) bool {
-	repo = strings.ToLower(repo)
+	repo = c.canonRepo(strings.ToLower(repo))
 	for _, r := range c.Repositories {
 		if r == repo {
 			return true
@@ -211,4 +228,87 @@ func validRepo(r string) bool {
 		}
 	}
 	return true
+}
+
+// normalizeOwners lower-cases and validates OwnerAliases and ExternalIDOwner.
+// An alias must point at a current owner, never at another alias, so the mapping
+// is one step and cannot loop.
+func (c *Config) normalizeOwners() error {
+	aliases := map[string]string{}
+	for from, to := range c.OwnerAliases {
+		f, t := strings.ToLower(strings.TrimSpace(from)), strings.ToLower(strings.TrimSpace(to))
+		if !validRepo(f+"/x") || !validRepo(t+"/x") {
+			return fmt.Errorf("ownerAliases %q: %q is not an owner name", from, to)
+		}
+		if f == t {
+			return fmt.Errorf("ownerAliases maps %q to itself", from)
+		}
+		if _, dup := aliases[f]; dup {
+			return fmt.Errorf("ownerAliases names %q twice (owners are compared without regard to case)", f)
+		}
+		aliases[f] = t
+	}
+	for f, t := range aliases {
+		if _, chained := aliases[t]; chained {
+			return fmt.Errorf("ownerAliases maps %q to %q, which is itself an alias: point it at the current owner", f, t)
+		}
+	}
+	if c.OwnerAliases != nil {
+		c.OwnerAliases = aliases
+	}
+	if c.ExternalIDOwner != "" {
+		o := strings.ToLower(strings.TrimSpace(c.ExternalIDOwner))
+		if !validRepo(o + "/x") {
+			return fmt.Errorf("externalIdOwner %q is not an owner name", c.ExternalIDOwner)
+		}
+		known := false
+		for f, t := range aliases {
+			if o == f || o == t {
+				known = true
+			}
+		}
+		if !known {
+			return fmt.Errorf("externalIdOwner %q is not named in ownerAliases (it must be a former owner or its current one)", c.ExternalIDOwner)
+		}
+		c.ExternalIDOwner = o
+	}
+	return nil
+}
+
+// canonRepo returns repo (already lower case) under the current owner.
+func (c *Config) canonRepo(repo string) string {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return repo
+	}
+	if to, aliased := c.OwnerAliases[owner]; aliased {
+		return to + "/" + name
+	}
+	return repo
+}
+
+// issuedURL is the externalId the adapter issues for an issue GitHub knows at
+// url: the URL itself, with its owner swapped for ExternalIDOwner when the
+// issue's repository is one the alias mapping covers.
+func (c *Config) issuedURL(url string) string {
+	if c.ExternalIDOwner == "" {
+		return url
+	}
+	const pre = "https://"
+	rest, ok := strings.CutPrefix(url, pre)
+	if !ok {
+		return url
+	}
+	parts := strings.SplitN(rest, "/", 4) // host, owner, name, tail
+	if len(parts) != 4 {
+		return url
+	}
+	owner := strings.ToLower(parts[1])
+	cur := c.canonRepo(owner + "/x")
+	idCur := c.canonRepo(c.ExternalIDOwner + "/x")
+	if cur != idCur { // an owner outside the alias group keeps its own
+		return url
+	}
+	parts[1] = c.ExternalIDOwner
+	return pre + strings.Join(parts, "/")
 }

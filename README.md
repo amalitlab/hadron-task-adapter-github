@@ -84,6 +84,8 @@ an error, so a typo cannot silently turn a filter off.
 | `defaultRepository` | Lets `normalize` accept a bare `#123`. |
 | `report` | Maps a Hadron task state to label changes for the `report` call. A state not listed does nothing. |
 | `maxPagesPerRepository` | Bound on the tracker read (100 issues a page, default 20). A repository past it is **refused**, never listed in part. |
+| `ownerAliases` | For a renamed GitHub organization: `{"old-org": "new-org"}`. A repository under either owner is the same repository: the config, an `externalId` and a reference are compared, and GitHub is read and written, under the current owner (GitHub answers 404 for the old one). List each repository once, under either owner. |
+| `externalIdOwner` | With `ownerAliases`: the owner written into the `externalId`s the adapter issues (`list-untracked`, `changed-since`, `get`, `normalize`). Hadron matches a held task by its exact `externalId`, so keep the owner the stored tasks carry (the old one) until they are re-pointed, and a tracked issue is not listed again. Unset, ids carry the owner GitHub reports. |
 
 With neither `trackedLabel` nor `comment` set the adapter only **reads**:
 `mark-tracked` and `untrack` check the request and succeed without touching

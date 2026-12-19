@@ -236,7 +236,7 @@ func (a *Adapter) listUntracked(ctx context.Context, q *request) (any, error) {
 		if err := a.inScope(is); err != nil {
 			return nil, err
 		}
-		out.Items = append(out.Items, itemOut{ExternalID: is.URL, Title: cleanText(is.Title, 1024)})
+		out.Items = append(out.Items, itemOut{ExternalID: a.Config.issuedURL(is.URL), Title: cleanText(is.Title, 1024)})
 	}
 	if more {
 		c := encodeCursor("list-untracked", cursorKey{Time: rest[len(rest)-1].CreatedAt, Repo: rest[len(rest)-1].Repo, Number: rest[len(rest)-1].Number})
@@ -643,7 +643,7 @@ func (a *Adapter) get(ctx context.Context, q *request) (any, error) {
 		return nil, err
 	}
 	body, truncated := truncateRunes(is.Body, maxBodyRunes)
-	return map[string]any{"externalId": is.URL, "title": cleanText(is.Title, 1024), "body": body, "bodyTruncated": truncated, "state": is.State, "url": is.URL}, nil
+	return map[string]any{"externalId": a.Config.issuedURL(is.URL), "title": cleanText(is.Title, 1024), "body": body, "bodyTruncated": truncated, "state": is.State, "url": is.URL}, nil
 }
 
 func (a *Adapter) normalize(ctx context.Context, q *request) (any, error) {
@@ -663,7 +663,7 @@ func (a *Adapter) normalize(ctx context.Context, q *request) (any, error) {
 	if err := a.inScope(is); err != nil {
 		return nil, err
 	}
-	return map[string]any{"externalId": is.URL}, nil
+	return map[string]any{"externalId": a.Config.issuedURL(is.URL)}, nil
 }
 
 func (a *Adapter) check(ctx context.Context) (any, error) {
@@ -744,7 +744,7 @@ func (a *Adapter) changedSince(ctx context.Context, q *request) (any, error) {
 		if err := a.inScope(is); err != nil {
 			return nil, err
 		}
-		out.Items = append(out.Items, changed{ExternalID: is.URL, Title: cleanText(is.Title, 1024), State: is.State, UpdatedAt: is.UpdatedAt})
+		out.Items = append(out.Items, changed{ExternalID: a.Config.issuedURL(is.URL), Title: cleanText(is.Title, 1024), State: is.State, UpdatedAt: is.UpdatedAt})
 	}
 	if more {
 		c := encodeCursor("changed-since", cursorKey{Time: rest[len(rest)-1].UpdatedAt, Repo: rest[len(rest)-1].Repo, Number: rest[len(rest)-1].Number})
@@ -804,6 +804,7 @@ func (a *Adapter) parseTrackerURL(id string) (trackerURL, bool) {
 	if !validRepo(repo) {
 		return trackerURL{}, false
 	}
+	repo = a.Config.canonRepo(repo)
 	n, _ := strconv.Atoi(parts[3])
 	return trackerURL{repo: repo, n: n, kind: parts[2], frag: frag}, true
 }
@@ -912,7 +913,7 @@ func (a *Adapter) parseReference(ref string) (string, int, error) {
 	if err != nil || n < 1 || !validRepo(strings.ToLower(repo)) {
 		return "", 0, &Refusal{Code: ExitUsage, Msg: "the reference is not owner/repo#N, #N or an issue URL"}
 	}
-	repo = strings.ToLower(repo)
+	repo = a.Config.canonRepo(repo)
 	if !a.Config.inRepositories(repo) {
 		return "", 0, &Refusal{Code: ExitUsage, Msg: "the reference names a repository the config does not list"}
 	}
@@ -979,7 +980,7 @@ func (a *Adapter) checkWithoutClient() map[string]any {
 // different issue): such an issue is neither shown nor written.
 func (a *Adapter) inScope(is Issue) error {
 	repo, n, ok := a.issueFromURL(is.URL)
-	if !ok || n != is.Number || !strings.EqualFold(repo, is.Repo) || !a.Config.inRepositories(repo) {
+	if !ok || n != is.Number || a.Config.canonRepo(repo) != a.Config.canonRepo(is.Repo) || !a.Config.inRepositories(repo) {
 		return &Refusal{Code: ExitRefused, Msg: fmt.Sprintf("%s#%d is at %s, outside the configured repositories; update the config", is.Repo, is.Number, cleanText(is.URL, 200))}
 	}
 	return nil

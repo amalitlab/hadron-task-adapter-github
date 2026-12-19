@@ -88,7 +88,7 @@ func TestRenameWithoutAnIdOwnerIssuesTheOwnerGitHubReports(t *testing.T) {
 func TestRenameWithAnIdOwnerTheIssuedIdsMatchTheStoredOnes(t *testing.T) {
 	f := renameFake(t)
 	a := newAdapter(t, f, renameConfig(t, `"externalIdOwner":"OldOrg",`))
-	stored := issueURL("oldorg/app", 64)
+	stored := issueURL("OldOrg/app", 64)
 	if got := ids(mustCall(t, a, "list-untracked", `{"limit":100}`)); len(got) != 1 || got[0] != stored {
 		t.Fatalf("list-untracked: %v", got)
 	}
@@ -135,4 +135,66 @@ func TestRenameAMovedRepositoryIsStillRefused(t *testing.T) {
 func toJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestRenameTheIssuedOwnerKeepsItsConfiguredSpelling(t *testing.T) { // blind F1
+	f := renameFake(t)
+	a := newAdapter(t, f, renameConfig(t, `"externalIdOwner":"OldOrg",`))
+	if a.Config.ExternalIDOwner != "OldOrg" {
+		t.Fatalf("%q", a.Config.ExternalIDOwner)
+	}
+	want := issueURL("OldOrg/app", 64)
+	if got := ids(mustCall(t, a, "list-untracked", `{"limit":100}`)); len(got) != 1 || got[0] != want {
+		t.Fatalf("%v, want %s", got, want)
+	}
+}
+
+func TestRenameAnIdOwnerNeedsASingleRenamedOrganization(t *testing.T) { // blind F2
+	body := `{"repositories":["a/x"],"ownerAliases":{"old1":"new1","old2":"new2"},"externalIdOwner":"old1"}`
+	_, err := LoadConfig(writeConfig(t, body))
+	if err == nil || !strings.Contains(err.Error(), "more than one renamed organization") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := LoadConfig(writeConfig(t, `{"repositories":["a/x"],"ownerAliases":{"old1":"new1","old2":"new2"}}`)); err != nil {
+		t.Fatalf("several groups without an id owner are fine: %v", err)
+	}
+}
+
+func TestRenameConfigRefusalsNameTheirCause(t *testing.T) {
+	for want, body := range map[string]string{
+		"which is itself an alias":  `{"repositories":["a/b"],"ownerAliases":{"a":"b","b":"c"}}`,
+		"to itself":                 `{"repositories":["a/b"],"ownerAliases":{"a":"A"}}`,
+		"not named in ownerAliases": `{"repositories":["a/b"],"ownerAliases":{"a":"b"},"externalIdOwner":"zzz"}`,
+		"the same repository":       `{"repositories":["oldorg/app","neworg/app"],"ownerAliases":{"oldorg":"neworg"}}`,
+	} {
+		_, err := LoadConfig(writeConfig(t, body))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+}
+
+func TestRenameReferencesAndFragmentsUnderTheFormerOwner(t *testing.T) { // blind F3, F8
+	f := renameFake(t)
+	c := renameConfig(t, `"externalIdOwner":"oldorg",`)
+	c.DefaultRepository = c.canonRepo("OldOrg/app")
+	a := newAdapter(t, f, c)
+	want := issueURL("oldorg/app", 64)
+	for _, ref := range []string{"OldOrg/App#64", "#64", issueURL("OLDORG/app", 64)} {
+		if m := mustCall(t, a, "normalize", `{"reference":"`+ref+`"}`); m["externalId"] != want {
+			t.Errorf("%s: %v", ref, m)
+		}
+	}
+	if !a.noTrackerItem(issueURL("oldorg/app", 64) + "#build") {
+		t.Fatal("a sub-claim under the former owner is no tracker item")
+	}
+}
+
+func TestRenameIssuedURLLeavesWhatIsNotAnIssueURL(t *testing.T) {
+	c := renameConfig(t, `"externalIdOwner":"oldorg",`)
+	for _, u := range []string{"", "http://github.com/neworg/app/issues/1", "https://github.com/neworg", "fit:123"} {
+		if got := c.issuedURL(u); got != u {
+			t.Errorf("%q became %q", u, got)
+		}
+	}
 }

@@ -913,7 +913,7 @@ func (a *Adapter) parseReference(ref string) (string, int, error) {
 	if err != nil || n < 1 || !validRepo(strings.ToLower(repo)) {
 		return "", 0, &Refusal{Code: ExitUsage, Msg: "the reference is not owner/repo#N, #N or an issue URL"}
 	}
-	repo = a.Config.canonRepo(strings.ToLower(repo))
+	repo = a.Config.canonRepo(repo)
 	if !a.Config.inRepositories(repo) {
 		return "", 0, &Refusal{Code: ExitUsage, Msg: "the reference names a repository the config does not list"}
 	}
@@ -980,7 +980,7 @@ func (a *Adapter) checkWithoutClient() map[string]any {
 // different issue): such an issue is neither shown nor written.
 func (a *Adapter) inScope(is Issue) error {
 	repo, n, ok := a.issueFromURL(is.URL)
-	if !ok || n != is.Number || !strings.EqualFold(a.Config.canonRepo(strings.ToLower(repo)), a.Config.canonRepo(strings.ToLower(is.Repo))) || !a.Config.inRepositories(repo) {
+	if !ok || n != is.Number || a.Config.canonRepo(repo) != a.Config.canonRepo(is.Repo) || !a.Config.inRepositories(repo) {
 		return &Refusal{Code: ExitRefused, Msg: fmt.Sprintf("%s#%d is at %s, outside the configured repositories; update the config", is.Repo, is.Number, cleanText(is.URL, 200))}
 	}
 	return nil

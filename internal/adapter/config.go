@@ -80,6 +80,19 @@ type Config struct {
 	// carry (the former one) until those tasks are re-pointed: a tracked issue is
 	// then never listed again. Unset, ids carry the owner GitHub reports.
 	ExternalIDOwner string `json:"externalIdOwner"`
+	// RepoAliases maps a repository's former "owner/name" to its current one, for a
+	// repository that was renamed: {"old-org/old-name": "new-org/new-name"}. The
+	// owner part of each side may be a former owner (OwnerAliases is applied
+	// first). A repository under either name is the same repository: the config's
+	// list, an externalId and a reference are compared, and GitHub is read and
+	// written, under the current one. The ids the adapter ISSUES for the renamed
+	// repository carry the former "owner/name" exactly as written here, because
+	// Hadron matches a held task by its exact externalId: a tracked issue stays
+	// tracked and is never listed again, until those tasks are re-pointed.
+	RepoAliases map[string]string `json:"repoAliases"`
+
+	repoCanon  map[string]string // former repo (canonical owner, lower case) -> current repo
+	repoFormer map[string]string // current repo (canonical, lower case) -> the former "owner/name" as configured
 }
 
 // DefaultMaxPages is the read bound per repository when the config sets none.
@@ -126,6 +139,9 @@ func LoadConfig(path string) (*Config, error) {
 
 func (c *Config) normalize() error {
 	if err := c.normalizeOwners(); err != nil {
+		return err
+	}
+	if err := c.normalizeRepoAliases(); err != nil {
 		return err
 	}
 	if len(c.Repositories) == 0 {
@@ -289,8 +305,51 @@ func (c *Config) normalizeOwners() error {
 	return nil
 }
 
-// canonRepo returns repo, lower-cased, under the current owner.
-func (c *Config) canonRepo(repo string) string {
+// normalizeRepoAliases validates RepoAliases and builds the two lookups. Both
+// sides are read under the current owner first. An alias must point at a current
+// repository, never at another alias, and no two aliases may share a target, so
+// the mapping is one step, cannot loop and never merges two repositories.
+func (c *Config) normalizeRepoAliases() error {
+	c.repoCanon, c.repoFormer = nil, nil
+	if len(c.RepoAliases) == 0 {
+		return nil
+	}
+	froms := make([]string, 0, len(c.RepoAliases))
+	for from := range c.RepoAliases {
+		froms = append(froms, from)
+	}
+	sort.Strings(froms)
+	canon, former := map[string]string{}, map[string]string{}
+	for _, from := range froms {
+		to := c.RepoAliases[from]
+		f, t := strings.TrimSpace(from), strings.TrimSpace(to)
+		lf, lt := strings.ToLower(f), strings.ToLower(t)
+		if !validRepo(lf) || !validRepo(lt) {
+			return fmt.Errorf("repoAliases %q: %q is not owner/name", from, to)
+		}
+		cf, ct := c.canonOwner(lf), c.canonOwner(lt)
+		if cf == ct {
+			return fmt.Errorf("repoAliases maps %q to itself (or to the same repository under a renamed owner)", from)
+		}
+		if _, dup := canon[cf]; dup {
+			return fmt.Errorf("repoAliases names %q twice (repositories are compared without regard to case or a renamed owner)", cf)
+		}
+		if other, dup := former[ct]; dup {
+			return fmt.Errorf("repoAliases maps %q and %q to the same repository %q", other, f, ct)
+		}
+		canon[cf], former[ct] = ct, f
+	}
+	for from, to := range canon {
+		if _, chained := canon[to]; chained {
+			return fmt.Errorf("repoAliases maps %q to %q, which is itself an alias: point it at the current repository", from, to)
+		}
+	}
+	c.repoCanon, c.repoFormer = canon, former
+	return nil
+}
+
+// canonOwner returns repo, lower-cased, under the current owner (OwnerAliases only).
+func (c *Config) canonOwner(repo string) string {
 	repo = strings.ToLower(repo)
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
@@ -302,11 +361,20 @@ func (c *Config) canonRepo(repo string) string {
 	return repo
 }
 
+// canonRepo returns repo, lower-cased, under the current owner and the current name.
+func (c *Config) canonRepo(repo string) string {
+	repo = c.canonOwner(repo)
+	if to, renamed := c.repoCanon[repo]; renamed {
+		return to
+	}
+	return repo
+}
+
 // issuedURL (github.com-style https://host/owner/name/... URLs; the host is not checked) is the externalId the adapter issues for an issue GitHub knows at
 // url: the URL itself, with its owner swapped for ExternalIDOwner when the
 // issue's repository is one the alias mapping covers.
 func (c *Config) issuedURL(url string) string {
-	if c.ExternalIDOwner == "" {
+	if c.ExternalIDOwner == "" && len(c.repoFormer) == 0 {
 		return url
 	}
 	const pre = "https://"
@@ -316,6 +384,15 @@ func (c *Config) issuedURL(url string) string {
 	}
 	parts := strings.SplitN(rest, "/", 4) // host, owner, name, tail
 	if len(parts) != 4 {
+		return url
+	}
+	// A renamed repository keeps the "owner/name" its stored tasks carry (RepoAliases).
+	if was, renamed := c.repoFormer[c.canonRepo(parts[1]+"/"+parts[2])]; renamed {
+		o, n, _ := strings.Cut(was, "/")
+		parts[1], parts[2] = o, n
+		return pre + strings.Join(parts, "/")
+	}
+	if c.ExternalIDOwner == "" {
 		return url
 	}
 	cur := c.canonRepo(parts[1] + "/x")

@@ -144,7 +144,7 @@ become spaces, 1,000 bytes at most). Request fields not named below are ignored.
 
 | Call | Request | Answer |
 |---|---|---|
-| `describe` | – | `{name, contractVersion, calls, filters: ["for"], order: "oldest-first"}`. Needs no config or token. |
+| `describe` | – | `{name, contractVersion, calls, filters: ["for"], order}` (`order` names the order `list-untracked` follows: by repository in the config's order, oldest first within each). Needs no config or token. |
 | `list-untracked` | `{limit?, cursor?, for?}` | `{items: [{externalId, title}], nextCursor}`; `nextCursor` is `null` on the last page. |
 | `mark-tracked` | `{externalId, task: {id, handle, portalUrl}, worker: {id, name, role, model}}` | `{}` |
 | `untrack` | `{externalId}` | `{}` |
@@ -164,14 +164,17 @@ the Proposed text and are versioned with it.
   (`https://github.com/acme/app/issues/12`). It is returned the same way every
   time and passes the id rules (1 to 512 characters, no whitespace, control or
   invisible characters, no userinfo).
-- `list-untracked` returns oldest issue first, then repository, then number.
+- `list-untracked` returns the repositories in the config's order, each oldest
+  issue first, then number (`describe` says so in `order`). A page reads only the
+  repositories it draws from, starting at the cursor's, so its cost does not grow
+  with the number of repositories (#21).
   The CLI, not the adapter, drops what Hadron already holds, so the set shrinks
   while it is paged. The `cursor` is therefore **opaque and positional** (a
   `v1.` token naming the last item's creation time, repository and number),
   never an offset: closing or claiming items between pages neither repeats nor
   skips an item.
 - Every call reads GitHub afresh (the adapter keeps no state), so a page costs
-  one GraphQL read per 100 open issues of each listed repository.
+  one GraphQL read per 100 open issues of each repository it draws from.
 - Titles are cleaned (control and invisible characters become spaces) and cut at
   1,024 bytes; they are tracker text, shown by the CLI as data.
 

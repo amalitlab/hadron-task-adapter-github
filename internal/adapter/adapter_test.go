@@ -85,7 +85,7 @@ func issueURL(repo string, n int) string {
 func TestDescribeNeedsNoConfigOrCredential(t *testing.T) {
 	a := &Adapter{}
 	m := mustCall(t, a, "describe", `{"contractVersion":1}`)
-	if m["name"] != AdapterName || m["contractVersion"].(float64) != 1 || m["order"] != "oldest-first" {
+	if m["name"] != AdapterName || m["contractVersion"].(float64) != 1 || m["order"] == nil || m["order"] == "" {
 		t.Fatalf("describe: %v", m)
 	}
 	calls := fmt.Sprint(m["calls"])
@@ -109,7 +109,7 @@ func TestRequestMustBeOneObjectOfThisContractVersion(t *testing.T) {
 	}
 }
 
-func TestListIsOldestFirstAcrossRepositoriesAndExcludesPullRequests(t *testing.T) {
+func TestListIsOldestFirstWithinEachRepositoryAndExcludesPullRequests(t *testing.T) {
 	f := newFake(t)
 	f.add("acme/app", &fakeIssue{Number: 5, Title: "five", CreatedAt: "2026-01-03T00:00:00Z"})
 	f.add("acme/lib", &fakeIssue{Number: 1, Title: "lib one", CreatedAt: "2026-01-01T00:00:00Z"})
@@ -117,7 +117,8 @@ func TestListIsOldestFirstAcrossRepositoriesAndExcludesPullRequests(t *testing.T
 	f.add("acme/app", &fakeIssue{Number: 9, Title: "a pull request", CreatedAt: "2026-01-01T12:00:00Z", PR: true})
 	f.add("acme/app", &fakeIssue{Number: 7, Title: "closed", CreatedAt: "2026-01-01T00:30:00Z", State: "CLOSED"})
 	got := ids(mustCall(t, newAdapter(t, f, baseConfig()), "list-untracked", `{"contractVersion":1,"limit":100}`))
-	want := []string{issueURL("acme/lib", 1), issueURL("acme/app", 2), issueURL("acme/app", 5)}
+	// The repositories come in the config's order (app, lib), each oldest first (#21): lib#1 is older than app#2 but comes after it.
+	want := []string{issueURL("acme/app", 2), issueURL("acme/app", 5), issueURL("acme/lib", 1)}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v want %v", got, want)
 	}

@@ -41,8 +41,10 @@ jobs:
       - name: test
         # -race only on ubuntu (the race detector needs cgo, which the other legs do not need to provide).
         run: go test ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }} ./...
-      # On macos and windows one test skips itself: it needs the adapter to trust the fake's TLS certificate through
-      # SSL_CERT_FILE, which Go honours on Linux only (conformance_test.go says so).
+      # The conformance harness builds the adapter with a test-only build tag so that its fake tracker can be plain HTTP on the
+      # loopback on every host (#15). This step runs the tag's own unit test; the shipped build is checked below.
+      - name: the test-only plain-http seam allows the loopback and nothing else
+        run: go test -tags conformance_plainhttp ./internal/...
       - name: conformance (runs the built adapter against hadron-cli's published contract rules)
         run: cd conformance && go vet ./... && go test ./...
       - name: cross-build the release targets
@@ -51,3 +53,16 @@ jobs:
           for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null .
           done
+      # The release build must not carry the test tag. The tag's name is spelled in two halves here so that this step is not
+      # itself a use of it; the grep finds the name in any workflow line that is not the `go test -tags` step above.
+      - name: the release build carries no test-only tag
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          tag="conformance_plain""http"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/release-check" .
+          if go version -m "$RUNNER_TEMP/release-check" | grep -q "$tag"; then
+            echo "::error::the release build carries the $tag build tag"; exit 1
+          fi
+          if grep -rn "$tag" .github/workflows | grep -v 'go test -tags '"$tag"' ./internal/' | grep -v '^[^:]*:[0-9]*: *#'; then
+            echo "::error::a workflow line other than the unit-test step names the $tag build tag"; exit 1
+          fi

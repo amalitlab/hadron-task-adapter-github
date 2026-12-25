@@ -34,8 +34,11 @@ type Client struct {
 // NewClient builds a client from the environment: GITHUB_TOKEN (the team's
 // credential), GITHUB_API_URL and GITHUB_GRAPHQL_URL (GitHub Enterprise). The
 // credential travels only to an https endpoint with a host and no userinfo, and
-// a redirect that downgrades to http or leaves the endpoint's host is refused:
-// plain http is for test clients built directly, never for the executable.
+// a redirect that downgrades to http or leaves the endpoint's host is refused.
+// The one exception is a build tagged conformance_plainhttp (the conformance
+// harness's test binary, never released: see plainhttp_conformance.go), which
+// also accepts plain http to 127.0.0.1, ::1 and localhost. The shipped build has
+// no such file, so plainHTTPLoopback is nil there.
 func NewClient(getenv func(string) string) (*Client, error) {
 	api := strings.TrimRight(getenv("GITHUB_API_URL"), "/")
 	if api == "" {
@@ -89,13 +92,18 @@ func ScrubSecret(text, secret string) string {
 	return text
 }
 
+// plainHTTPLoopback is nil in every build but the conformance test binary, whose
+// tagged file sets it (#15). It decides only whether a non-https scheme is allowed:
+// the host, userinfo, query and fragment rules below still apply to that URL.
+var plainHTTPLoopback func(*url.URL) bool
+
 // checkEndpoint requires an https URL with a host and no userinfo.
 func checkEndpoint(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return errors.New("it is not a URL with a host")
 	}
-	if u.Scheme != "https" {
+	if u.Scheme != "https" && (plainHTTPLoopback == nil || !plainHTTPLoopback(u)) {
 		return errors.New("it must be https, so the credential is never sent in plain text")
 	}
 	if u.User != nil {

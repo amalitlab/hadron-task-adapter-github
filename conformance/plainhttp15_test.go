@@ -104,8 +104,9 @@ func TestTheTaggedBuildStillRefusesEveryPlainHTTPEndpointThatIsNotTheLoopback(t 
 		"http://127.0.0.2:1", "http://user@127.0.0.1:1", "http://user:pw@localhost:1", "http://127.0.0.1:1/?x=1", "http://127.0.0.1:1/#f",
 		"ftp://127.0.0.1:1", "http://", "http:///x",
 	} {
-		if code, stderr := listWith(t, bin, u); code == 0 || stderr == "" {
-			t.Errorf("%s: the tagged build accepted it (exit %d, %q)", u, code, stderr)
+		// The refusal itself, not a failure to connect: an accepted host would fail to connect and still exit non-zero.
+		if code, stderr := listWith(t, bin, u); code == 0 || !strings.Contains(stderr, "is not usable") {
+			t.Errorf("%s: the tagged build did not refuse it as an endpoint (exit %d, %q)", u, code, stderr)
 		}
 	}
 }

@@ -14,9 +14,14 @@ runner enforces are published as `hadron-cli/pkg/intakecontract`).
 ## Install
 
 ```sh
-go install github.com/hadron-memory/hadron-task-adapter-github@latest
+go install github.com/hadron-memory/hadron-task-adapter-github@main
 # or: git clone ... && go build -o hadron-task-adapter-github .
 ```
+
+Both work today. `@main` installs the current code. `@latest` also works but
+resolves to the tag `v0.1.0`, which does not have the changes made since
+(`ownerAliases`, `repoAliases` and their fixes); use `@latest` only once a tag
+newer than `v0.1.0` exists.
 
 Put the binary on the host that runs the CLI, then name it:
 
@@ -95,7 +100,7 @@ GitHub. When they do write, they first read the item and refuse unless it is an
 both) in a listed repository that exists, so a missing item is an error, not an
 "absent label". The writes are idempotent: if one fails after another succeeded
 (the label set, the comment not), the CLI keeps the claim and reports the failed
-mark, and running `mark-tracked` again completes it (the exception is an issue with 1,000 or more comments: there `mark-tracked` and `untrack` refuse before changing anything, label included, and rerunning does not help). Two simultaneous marks end
+mark, and running `mark-tracked` again completes it (the exception is an issue with more than 1,000 comments: there `mark-tracked` and `untrack` refuse before changing anything, label included, and rerunning does not help; so does a `mark-tracked` on an issue with exactly 1,000 comments none of which is the adapter's, since its comment would be the 1,001st). Two simultaneous marks end
 with exactly one adapter comment (the oldest is kept and the adapter's own extras
 are deleted).
 
@@ -120,8 +125,10 @@ one old task. What is still refused is an id the platform's own id rules reject
 (whitespace, control characters, userinfo, over-long), which no task can carry. The
 request's own checks (the task and worker of `mark-tracked`) still come first, and a
 read (`get`, `normalize`) of a non-issue id is still refused. A team that lists a
-new repository in the config starts writing to its issues from then on, not before. The comment scan completes only below 1,000 comments; at 1,000 or more it refuses
-rather than guess the adapter has none.
+new repository in the config starts writing to its issues from then on, not before. The comment scan reads up to 1,000 comments and uses GitHub's `Link` header to tell
+an issue with exactly 1,000 from one with more: at exactly 1,000 it completes (the
+adapter's own comment is edited in place), with more it refuses rather than guess
+the adapter has none.
 
 ## The calls
 

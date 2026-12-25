@@ -143,20 +143,26 @@ type Issue struct {
 func (c *Client) scrub(s string) string { return ScrubSecret(s, c.Token) }
 
 func (c *Client) do(ctx context.Context, method, endpoint string, body any, out any) (int, error) {
+	code, _, err := c.doHeader(ctx, method, endpoint, body, out)
+	return code, err
+}
+
+// doHeader is do that also returns the response headers (the Link header of a page).
+func (c *Client) doHeader(ctx context.Context, method, endpoint string, body any, out any) (int, http.Header, error) {
 	if c.Token == "" {
-		return 0, &Refusal{Code: ExitRefused, Msg: "GITHUB_TOKEN is not set: the adapter uses the team's own GitHub credential"}
+		return 0, nil, &Refusal{Code: ExitRefused, Msg: "GITHUB_TOKEN is not set: the adapter uses the team's own GitHub credential"}
 	}
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, rd)
 	if err != nil {
-		return 0, &Refusal{Code: ExitRefused, Msg: "the GitHub request could not be built (the endpoint is not a valid URL)"}
+		return 0, nil, &Refusal{Code: ExitRefused, Msg: "the GitHub request could not be built (the endpoint is not a valid URL)"}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -167,34 +173,34 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body any, out 
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, &Refusal{Code: ExitRefused, Msg: "GitHub is unreachable: " + c.scrub(err.Error())}
+		return 0, nil, &Refusal{Code: ExitRefused, Msg: "GitHub is unreachable: " + c.scrub(err.Error())}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return resp.StatusCode, &Refusal{Code: ExitRefused, Msg: "GitHub answer could not be read: " + c.scrub(err.Error())}
+		return resp.StatusCode, resp.Header, &Refusal{Code: ExitRefused, Msg: "GitHub answer could not be read: " + c.scrub(err.Error())}
 	}
 	if len(raw) > maxBody {
-		return resp.StatusCode, &Refusal{Code: ExitRefused, Msg: "GitHub answer is larger than the adapter will read"}
+		return resp.StatusCode, resp.Header, &Refusal{Code: ExitRefused, Msg: "GitHub answer is larger than the adapter will read"}
 	}
 	// A rate limit is a 429, or a 403 that says so: the primary limit (remaining 0),
 	// a secondary limit (Retry-After) or a message naming one.
 	if resp.StatusCode == http.StatusTooManyRequests ||
 		(resp.StatusCode == http.StatusForbidden && (resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(string(raw)), "rate limit"))) {
-		return resp.StatusCode, &Refusal{Code: ExitRefused, Msg: "GitHub rate limit reached; retry after the limit resets"}
+		return resp.StatusCode, resp.Header, &Refusal{Code: ExitRefused, Msg: "GitHub rate limit reached; retry after the limit resets"}
 	}
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, statusError{&Refusal{Code: ExitRefused, Msg: fmt.Sprintf("GitHub answered HTTP %d for %s %s", resp.StatusCode, method, c.scrubURL(endpoint))}, resp.StatusCode, string(raw)}
+		return resp.StatusCode, resp.Header, statusError{&Refusal{Code: ExitRefused, Msg: fmt.Sprintf("GitHub answered HTTP %d for %s %s", resp.StatusCode, method, c.scrubURL(endpoint))}, resp.StatusCode, string(raw)}
 	}
 	if out != nil {
 		if t := bytes.TrimSpace(raw); len(t) == 0 || string(t) == "null" { // a read needs its answer: nothing is not "empty"
-			return resp.StatusCode, &Refusal{Code: ExitRefused, Msg: fmt.Sprintf("GitHub answered %s %s with no content", method, c.scrubURL(endpoint))}
+			return resp.StatusCode, resp.Header, &Refusal{Code: ExitRefused, Msg: fmt.Sprintf("GitHub answered %s %s with no content", method, c.scrubURL(endpoint))}
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
-			return resp.StatusCode, &Refusal{Code: ExitRefused, Msg: "GitHub answered something that is not the expected JSON"}
+			return resp.StatusCode, resp.Header, &Refusal{Code: ExitRefused, Msg: "GitHub answered something that is not the expected JSON"}
 		}
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, resp.Header, nil
 }
 
 func (c *Client) scrubURL(u string) string { return c.scrub(strings.TrimPrefix(u, c.API)) }
@@ -376,23 +382,52 @@ type Comment struct {
 	} `json:"user"`
 }
 
-// ListComments reads an issue's comments, at most pages pages of 100. When the
-// last page read was full it refuses: the scan cannot say a comment is absent.
-// This refusal at the bound is deliberate and accepted (see the note in
-// upsertComment and adapter issue #5 for the Link-header refinement).
+// commentPageSize and commentScanPages are the scan bound: ten pages of 100.
+const (
+	commentPageSize  = 100
+	commentScanPages = 10
+	commentScanCap   = commentPageSize * commentScanPages
+)
+
+// ListComments reads an issue's comments, at most pages pages of 100. A short
+// page ends the list. When the last page the scan may read is full, GitHub's
+// Link header tells a full final page from one with a successor: with no
+// rel="next" the list is complete (exactly pages*100 comments, #12); with one
+// the scan cannot say a comment is absent, and it refuses.
 func (c *Client) ListComments(ctx context.Context, repo string, n, pages int) ([]Comment, error) {
 	var all []Comment
 	for p := 1; p <= pages; p++ {
 		var page []Comment
-		if _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("%s%s/comments?per_page=100&page=%d", c.API, issuePath(repo, n), p), nil, &page); err != nil {
+		_, hdr, err := c.doHeader(ctx, http.MethodGet, fmt.Sprintf("%s%s/comments?per_page=%d&page=%d", c.API, issuePath(repo, n), commentPageSize, p), nil, &page)
+		if err != nil {
 			return nil, err
 		}
 		all = append(all, page...)
-		if len(page) < 100 {
+		if len(page) < commentPageSize {
 			return all, nil
 		}
+		if p == pages && !hasNextPage(hdr) {
+			return all, nil // a full final page with no successor: the list is complete
+		}
 	}
-	return nil, commentLimit{&Refusal{Code: ExitRefused, Msg: fmt.Sprintf("%s#%d has %d or more comments, so the adapter cannot tell whether its own comment exists", repo, n, pages*100)}}
+	return nil, commentLimit{&Refusal{Code: ExitRefused, Msg: fmt.Sprintf("%s#%d has more than %d comments, so the adapter cannot tell whether its own comment exists", repo, n, pages*commentPageSize)}}
+}
+
+// hasNextPage reports whether a Link header names a rel="next" page.
+func hasNextPage(h http.Header) bool {
+	for _, v := range h.Values("Link") {
+		for _, part := range strings.Split(v, ",") {
+			if i := strings.Index(part, ";"); i >= 0 {
+				for _, param := range strings.Split(part[i+1:], ";") {
+					param = strings.ReplaceAll(strings.TrimSpace(param), " ", "")
+					if strings.EqualFold(param, `rel="next"`) || strings.EqualFold(param, "rel=next") {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // commentLimit is the refusal for a comment list longer than the scan bound.
@@ -406,7 +441,7 @@ func (c *Client) DeleteComment(ctx context.Context, repo string, n int, id int64
 	if code == http.StatusNotFound {
 		// 404 is also what GitHub says when access is lost: it counts as "already
 		// gone" only if the issue's readable comment list no longer has it.
-		all, lerr := c.ListComments(ctx, repo, n, 10)
+		all, lerr := c.ListComments(ctx, repo, n, commentScanPages)
 		if lerr != nil {
 			return &Refusal{Code: ExitRefused, Msg: fmt.Sprintf("GitHub answered 404 deleting comment %d and its absence could not be confirmed: %s", id, cleanText(c.scrub(lerr.Error()), 200))}
 		}

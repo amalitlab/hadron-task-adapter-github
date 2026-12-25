@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -139,5 +140,110 @@ func TestRepoRenameConfigRefusalsNameTheirCause(t *testing.T) {
 	}
 	if _, err := LoadConfig(writeConfig(t, `{"repositories":["a/c"],"repoAliases":{"a/b":"a/c"}}`)); err != nil {
 		t.Fatalf("a plain repository rename is fine: %v", err)
+	}
+}
+
+// A repository literally named "x" in repoAliases must not skew the owner mapping: issuedURL maps an owner only,
+// through canonOwner, never through the repository aliases. Here "other/x" is aliased to "neworg/x"; the old
+// dummy-name lookup (owner + "/x") read every repository under "other" as the renamed owner's.
+func TestRepoRenameARepositoryNamedXDoesNotSkewTheOwnerMapping(t *testing.T) {
+	c, err := LoadConfig(writeConfig(t, `{"repositories":["neworg/lib","neworg/x"],"ownerAliases":{"old-org":"neworg"},"externalIdOwner":"Old-Org","repoAliases":{"other/x":"neworg/x"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.issuedURL(issueURL("other/zzz", 9)); got != issueURL("other/zzz", 9) {
+		t.Fatalf("a foreign owner's repository took the renamed owner: %s", got)
+	}
+	if got := c.issuedURL(issueURL("neworg/lib", 5)); got != issueURL("Old-Org/lib", 5) {
+		t.Fatalf("the owner rule no longer applies: %s", got)
+	}
+}
+
+// The chain check names the same alias on every run, from the sorted list, and the messages carry the trimmed values.
+func TestRepoRenameChainRefusalIsDeterministicAndTrimmed(t *testing.T) {
+	body := `{"repositories":["a/d","a/g"],"repoAliases":{" a/e ":" a/f ","a/f":"a/g","a/b":" a/c ","a/c":"a/d"}}`
+	const want = `repoAliases maps "a/b" to "a/c", which is itself an alias: point it at the current repository`
+	for i := 0; i < 50; i++ {
+		_, err := LoadConfig(writeConfig(t, body))
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Fatalf("run %d: got %v, want %q", i, err, want)
+		}
+	}
+	_, err := LoadConfig(writeConfig(t, `{"repositories":["a/b"],"repoAliases":{" a/x ":" nope "}}`))
+	if err == nil || !strings.Contains(err.Error(), `repoAliases "a/x": "nope" is not owner/name`) {
+		t.Fatalf("not trimmed: %v", err)
+	}
+	_, err = LoadConfig(writeConfig(t, `{"repositories":["a/b"],"repoAliases":{" a/b ":" A/B "}}`))
+	if err == nil || !strings.Contains(err.Error(), `maps "a/b" to itself`) {
+		t.Fatalf("not trimmed: %v", err)
+	}
+}
+
+// A former owner on either side of an alias, and stray whitespace, read as the same renamed repository.
+func TestRepoRenameFormerOwnerOnEitherSideAndWhitespace(t *testing.T) {
+	for name, aliases := range map[string]string{
+		"former owner on the old side": `{"Old-Org/Old-Name":"neworg/new-name"}`,
+		"former owner on the new side": `{"neworg/old-name":"old-org/new-name"}`,
+		"former owner on both sides":   `{"old-org/old-name":"old-org/new-name"}`,
+		"whitespace around both names": `{"  Old-Org/Old-Name  ":"\tneworg/new-name "}`,
+		"current owner on both sides":  `{"neworg/old-name":"neworg/new-name"}`,
+	} {
+		c, err := LoadConfig(writeConfig(t, `{"repositories":["neworg/new-name"],"ownerAliases":{"old-org":"neworg"},"externalIdOwner":"old-org","repoAliases":`+aliases+`}`))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, r := range []string{"neworg/new-name", "old-org/new-name", "neworg/old-name", "old-org/old-name"} {
+			if !c.inRepositories(r) {
+				t.Errorf("%s: %s is the renamed repository", name, r)
+			}
+		}
+		if c.inRepositories("other/old-name") {
+			t.Errorf("%s: a foreign owner's repository of that name is not the renamed one", name)
+		}
+		a := newAdapter(t, repoRenameFake(t), c)
+		if m := mustCall(t, a, "get", `{"externalId":"`+issueURL("neworg/new-name", 64)+`"}`); m["title"] != "tracked already" {
+			t.Errorf("%s: get: %v", name, m)
+		}
+	}
+}
+
+// untrack under the stored (former) name writes to the current name, and asks GitHub under no former name.
+func TestRepoRenameUntrackWritesUnderTheCurrentName(t *testing.T) {
+	f := repoRenameFake(t)
+	a := newAdapter(t, f, repoRenameConfig(t, ""))
+	mustCall(t, a, "mark-tracked", markRequest(issueURL("Old-Org/Old-Name", 64)))
+	before := len(f.writes())
+	mustCall(t, a, "untrack", fmt.Sprintf(`{"externalId":%q}`, issueURL("Old-Org/Old-Name", 64)))
+	w := f.writes()
+	if len(w) <= before || !strings.Contains(strings.Join(w[before:], " "), "neworg/new-name") {
+		t.Fatalf("untrack wrote %v", w[before:])
+	}
+	for _, r := range f.Requests {
+		if strings.Contains(strings.ToLower(r), "old-name") || strings.Contains(strings.ToLower(r), "old-org") {
+			t.Fatalf("GitHub was asked under the former name: %s", r)
+		}
+	}
+}
+
+// With externalIdOwner, get and normalize answer the stored id for the renamed repository (its former owner/name as
+// written) and the owner rule for a sibling, for a renamed repository as for any other.
+func TestRepoRenameExternalIdOwnerInGetAndNormalize(t *testing.T) {
+	a := newAdapter(t, repoRenameFake(t), repoRenameConfig(t, `"externalIdOwner":"Old-Org",`))
+	stored, sibling := issueURL("Old-Org/Old-Name", 64), issueURL("Old-Org/lib", 5)
+	for _, id := range []string{issueURL("neworg/new-name", 64), stored, issueURL("neworg/old-name", 64)} {
+		if m := mustCall(t, a, "get", `{"externalId":"`+id+`"}`); m["externalId"] != stored {
+			t.Errorf("get %s: %v", id, m)
+		}
+	}
+	if m := mustCall(t, a, "get", `{"externalId":"`+issueURL("neworg/lib", 5)+`"}`); m["externalId"] != sibling {
+		t.Errorf("get sibling: %v", m)
+	}
+	for ref, want := range map[string]string{
+		"neworg/new-name#64": stored, "Old-Org/Old-Name#64": stored, issueURL("neworg/new-name", 64): stored,
+		"neworg/lib#5": sibling, issueURL("neworg/lib", 5): sibling,
+	} {
+		if m := mustCall(t, a, "normalize", `{"reference":"`+ref+`"}`); m["externalId"] != want {
+			t.Errorf("normalize %s: %v, want %s", ref, m, want)
+		}
 	}
 }

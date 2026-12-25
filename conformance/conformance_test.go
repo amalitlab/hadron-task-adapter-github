@@ -148,6 +148,13 @@ func TestDescribeIsAcceptedByTheRunnersRules(t *testing.T) {
 }
 
 func TestEveryListPageIsAcceptedAndThePagesAreAnOpaqueCursorChain(t *testing.T) {
+	// This is the one test that reaches the fake GitHub, which is TLS with a certificate made for the run and trusted through
+	// SSL_CERT_FILE. Go reads that variable on Linux only: the macOS and Windows verifiers use the system store, so the
+	// handshake fails with "bad certificate" there. Trusting a run's own CA on those hosts needs an adapter setting for an
+	// extra CA, which is a feature, not a test fix (#12 item 4 follow-up). The other conformance tests do run there.
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake's certificate is trusted through SSL_CERT_FILE, which Go honours on Linux only")
+	}
 	h := newHarness(t)
 	seenCursor := map[string]bool{"": true}
 	seenItem := map[string]bool{}

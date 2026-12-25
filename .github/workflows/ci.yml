@@ -41,7 +41,10 @@ jobs:
       - name: test
         # -race only on ubuntu (the race detector needs cgo, which the other legs do not need to provide).
         run: go test ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }} ./...
+      # Not on macos: the conformance fake is TLS and the adapter is told to trust it with SSL_CERT_FILE, which Go's macOS
+      # certificate verifier ignores (the handshake fails with "bad certificate"). Its go test above still runs there.
       - name: conformance (runs the built adapter against hadron-cli's published contract rules)
+        if: matrix.os != 'macos-latest'
         run: cd conformance && go vet ./... && go test ./...
       - name: cross-build the release targets
         if: matrix.os == 'ubuntu-latest'

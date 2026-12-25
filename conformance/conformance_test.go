@@ -7,7 +7,6 @@ package conformance
 import (
 	"bytes"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +24,7 @@ import (
 // A fake tracker: 230 open issues in one repository, 100 per GraphQL page.
 func fakeGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/graphql" {
 			http.NotFound(w, r)
 			return
@@ -60,19 +59,11 @@ func fakeGitHub(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// buildAdapter builds the conformance test binary: the adapter with the conformance_plainhttp tag, so that its fake tracker can
+// be plain HTTP on the loopback on every host (#15). The shipped build is built without the tag; plainhttp15_test.go pins both.
 func buildAdapter(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "hadron-task-adapter-github")
-	if runtime.GOOS == "windows" {
-		bin += ".exe" // Windows will not execute a file without it
-	}
-	// Built from the adapter's own module (the parent directory).
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Dir = ".."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	return bin
+	return buildWithTags(t, plainHTTPTag)
 }
 
 type harness struct {
@@ -88,15 +79,8 @@ func newHarnessFor(t *testing.T, config string) *harness {
 	if err := os.WriteFile(cfg, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The adapter refuses a plain-http endpoint, so the fake is TLS and the
-	// adapter is told to trust its certificate (Go reads SSL_CERT_FILE).
-	certFile := filepath.Join(t.TempDir(), "fake-github.pem")
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	if err := os.WriteFile(certFile, pemBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	return &harness{bin: buildAdapter(t), env: append([]string{
-		"SSL_CERT_FILE=" + certFile, "GITHUB_ADAPTER_CONFIG=" + cfg, "GITHUB_TOKEN=ghp_conformance", "GITHUB_API_URL=" + srv.URL, "GITHUB_GRAPHQL_URL=" + srv.URL + "/graphql",
+		"GITHUB_ADAPTER_CONFIG=" + cfg, "GITHUB_TOKEN=ghp_conformance", "GITHUB_API_URL=" + srv.URL, "GITHUB_GRAPHQL_URL=" + srv.URL + "/graphql",
 		"PATH=" + os.Getenv("PATH"), // the CLI removes every HADRON_* variable: none is given
 	}, windowsEnv()...)}
 }
@@ -148,13 +132,6 @@ func TestDescribeIsAcceptedByTheRunnersRules(t *testing.T) {
 }
 
 func TestEveryListPageIsAcceptedAndThePagesAreAnOpaqueCursorChain(t *testing.T) {
-	// This is the one test that reaches the fake GitHub, which is TLS with a certificate made for the run and trusted through
-	// SSL_CERT_FILE. Go reads that variable on Linux only: the macOS and Windows verifiers use the system store, so the
-	// handshake fails with "bad certificate" there. Trusting a run's own CA on those hosts needs an adapter setting for an
-	// extra CA, which is a feature, not a test fix (#12 item 4 follow-up). The other conformance tests do run there.
-	if runtime.GOOS != "linux" {
-		t.Skip("the fake's certificate is trusted through SSL_CERT_FILE, which Go honours on Linux only")
-	}
 	h := newHarness(t)
 	seenCursor := map[string]bool{"": true}
 	seenItem := map[string]bool{}

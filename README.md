@@ -51,7 +51,9 @@ carry it, and GitHub's response bodies for HTTP errors are never echoed. For Git
 
 The token is sent **only over https**: an endpoint that is not an `https` URL with
 a host, or that carries userinfo, is refused before any request, and a redirect
-that downgrades to http or leaves the endpoint's host is refused.
+that downgrades to http or leaves the endpoint's host is refused. This holds for
+every build you can install: the conformance test binary is the only one that is
+built differently (see Tests).
 
 ## Config
 
@@ -190,6 +192,14 @@ cd conformance && go test ./...          # builds the adapter and checks its ans
 
 The conformance module pins hadron-cli in its own `go.mod`, so the adapter itself
 stays dependency-free and builds with an older Go than the CLI's.
+
+The conformance harness builds the adapter with the build tag `conformance_plainhttp`
+(one file, `internal/adapter/plainhttp_conformance.go`) so that its fake tracker can be
+plain HTTP on the loopback on every host: Go trusts a test certificate through
+`SSL_CERT_FILE` on Linux only. In that test binary, and only there, an `http` endpoint
+is accepted for `127.0.0.1`, `::1` and `localhost` and for no other host. Never build a
+release with the tag: CI builds the release without it and fails if the tag name reaches
+a release build or a workflow other than the unit-test step.
 
 ## License
 

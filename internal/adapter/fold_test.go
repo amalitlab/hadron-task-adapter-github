@@ -894,7 +894,7 @@ func TestACommentScanThatCannotCompleteRefusesBeforeAnyLabelWrite(t *testing.T) 
 	for _, op := range []string{"mark-tracked", "untrack"} {
 		f := newFake(t)
 		is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z", Labels: []string{"hadron-tracked"}})
-		for i := 0; i < 1000; i++ {
+		for i := 0; i < 1001; i++ {
 			is.Comments = append(is.Comments, Comment{ID: int64(i + 1), Body: "chatter"})
 		}
 		cfg := &Config{Repositories: []string{"acme/app"}, TrackedLabel: "hadron-tracked", Comment: true}
@@ -1188,5 +1188,105 @@ func TestAWriteCallRecognisesAHostCaseWwwAndALowercasedRepositoryAndOnlyTheConfi
 	mustCall(t, a, "untrack", `{"externalId":"https://github.com/acme/app/issues/1"}`)
 	if len(f.Writes) != before || len(f.Requests) != reqs {
 		t.Errorf("a github.com id is not the configured host's item, so nothing may be sent")
+	}
+}
+
+// ---- #12 item 5: the Link header tells a full final page from one with a successor ----
+
+// seedComments puts n chatter comments on the issue; own, when set, makes the n-th the adapter's own marker comment.
+func seedComments(is *fakeIssue, n int, own bool) {
+	for i := 0; i < n; i++ {
+		c := Comment{ID: int64(i + 1), Body: "chatter"}
+		c.User.Login = "someone"
+		if own && i == n-1 {
+			c.Body, c.User.Login = commentMarker+"t-1 -->\nTracked in Hadron by Iris.", "adapter-bot"
+		}
+		is.Comments = append(is.Comments, c)
+	}
+}
+
+func labelCfg() *Config {
+	c := &Config{Repositories: []string{"acme/app"}, TrackedLabel: "hadron-tracked", Comment: true}
+	_ = c.normalize()
+	return c
+}
+
+func TestAMarkOnAnIssueWithExactlyTheBoundOfCommentsEditsItsOwnInPlace(t *testing.T) {
+	f := newFake(t)
+	is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z"})
+	seedComments(is, 1000, true)
+	mustCall(t, newAdapter(t, f, commentCfg()), "mark-tracked", markRequest(issueURL("acme/app", 1)))
+	if len(is.Comments) != 1000 {
+		t.Fatalf("%d comments: the mark must edit its own, not create the 1,001st", len(is.Comments))
+	}
+	for _, w := range f.writes() {
+		if strings.HasPrefix(w, "POST") {
+			t.Fatalf("a comment was created: %v", f.writes())
+		}
+	}
+	if !strings.Contains(is.Comments[999].Body, "AT1.2") {
+		t.Fatalf("the own comment was not edited: %q", is.Comments[999].Body)
+	}
+}
+
+func TestAMarkThatPostsTheThousandthCommentCanBeMarkedAgainAndUntracked(t *testing.T) {
+	f := newFake(t)
+	is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z"})
+	seedComments(is, 999, false)
+	a := newAdapter(t, f, labelCfg())
+	id := issueURL("acme/app", 1)
+	mustCall(t, a, "mark-tracked", markRequest(id)) // the 1,000th: the read-back sees exactly the bound
+	if len(is.Comments) != 1000 {
+		t.Fatalf("%d comments after the first mark", len(is.Comments))
+	}
+	// A second mark and an untrack read the same 1,000 comments again: on a full final page with no successor they complete.
+	mustCall(t, newAdapter(t, f, labelCfg()), "mark-tracked", markRequest(id))
+	if len(is.Comments) != 1000 {
+		t.Fatalf("%d comments after the second mark", len(is.Comments))
+	}
+	mustCall(t, newAdapter(t, f, labelCfg()), "untrack", `{"externalId":"`+id+`"}`)
+	if !strings.Contains(is.Comments[999].Body, "No longer tracked") {
+		t.Fatalf("untrack did not release the comment: %q", is.Comments[999].Body)
+	}
+}
+
+func TestAnUntrackOnExactlyTheBoundWithNoOwnCommentHasNothingToDeleteAndSucceeds(t *testing.T) {
+	f := newFake(t)
+	is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z", Labels: []string{"hadron-tracked"}})
+	seedComments(is, 1000, false)
+	mustCall(t, newAdapter(t, f, labelCfg()), "untrack", `{"externalId":"`+issueURL("acme/app", 1)+`"}`)
+	if len(is.Labels) != 0 {
+		t.Fatalf("the label stayed: %v", is.Labels)
+	}
+}
+
+func TestAMarkOnExactlyTheBoundWithNoOwnCommentRefusesBeforeAnyWriteRatherThanPostThe1001st(t *testing.T) {
+	f := newFake(t)
+	is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z"})
+	seedComments(is, 1000, false)
+	_, r := call(t, newAdapter(t, f, labelCfg()), "mark-tracked", markRequest(issueURL("acme/app", 1)))
+	if r == nil || r.Code != ExitRefused || !strings.Contains(r.Msg, "comments") {
+		t.Fatalf("%+v", r)
+	}
+	if w := f.writes(); len(w) != 0 || len(is.Comments) != 1000 {
+		t.Fatalf("wrote %v, %d comments", w, len(is.Comments))
+	}
+}
+
+func TestAnIssuePastTheBoundRefusesMarkAndUntrackBeforeAnyWrite(t *testing.T) {
+	for _, op := range []string{"mark-tracked", "untrack"} {
+		f := newFake(t)
+		is := f.add("acme/app", &fakeIssue{Number: 1, Title: "t", CreatedAt: "2026-01-01T00:00:00Z", Labels: []string{"hadron-tracked"}})
+		seedComments(is, 1001, true) // the Link header names a page 11
+		req := markRequest(issueURL("acme/app", 1))
+		if op == "untrack" {
+			req = `{"externalId":"` + issueURL("acme/app", 1) + `"}`
+		}
+		if _, r := call(t, newAdapter(t, f, labelCfg()), op, req); r == nil || !strings.Contains(r.Msg, "comments") {
+			t.Fatalf("%s: %+v", op, r)
+		}
+		if w := f.writes(); len(w) != 0 {
+			t.Fatalf("%s wrote before refusing: %v", op, w)
+		}
 	}
 }

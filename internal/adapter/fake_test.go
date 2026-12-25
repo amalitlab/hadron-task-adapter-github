@@ -304,6 +304,9 @@ func (f *fakeGitHub) rest(w http.ResponseWriter, r *http.Request) {
 			hi = len(is.Comments)
 		}
 		out := append([]Comment{}, is.Comments[lo:hi]...) // GitHub answers [], never null
+		if hi < len(is.Comments) {                        // GitHub names the next page in the Link header while there is one
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?per_page=100&page=%d>; rel="next", <%s%s?per_page=100&page=%d>; rel="last"`, f.srv.URL, r.URL.Path, page+1, f.srv.URL, r.URL.Path, (len(is.Comments)+99)/100))
+		}
 		_ = json.NewEncoder(w).Encode(out)
 	case len(rest) == 1 && rest[0] == "comments" && r.Method == http.MethodPost:
 		f.Writes = append(f.Writes, r.Method+" "+r.URL.Path)

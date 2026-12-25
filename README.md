@@ -201,6 +201,10 @@ is accepted for `127.0.0.1`, `::1` and `localhost` and for no other host. Never 
 release with the tag: CI builds the release without it and fails if the tag name reaches
 a release build or a workflow other than the unit-test step.
 
+This repository has no release workflow: it ships source, and a release is built by whoever installs it (`go install` or
+`go build`, which never sets the tag). The only builds made here are CI's, and CI checks that the release build carries no
+tag and that no workflow line other than the unit-test step names it (`scripts/check-workflows-for-test-tag.sh`).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

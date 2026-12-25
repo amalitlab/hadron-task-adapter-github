@@ -59,8 +59,8 @@ jobs:
           for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null .
           done
-      # The release build must not carry the test tag. The tag's name is spelled in two halves here so that this step is not
-      # itself a use of it; the grep finds the name in any workflow line that is not the `go test -tags` step above.
+      # The release build must not carry the test tag (#15, #17). The workflow check is anchored to the whole line, and has its
+      # own self-test with the ways a line could smuggle the tag in.
       - name: the release build carries no test-only tag
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -69,6 +69,4 @@ jobs:
           if go version -m "$RUNNER_TEMP/release-check" | grep -q "$tag"; then
             echo "::error::the release build carries the $tag build tag"; exit 1
           fi
-          if grep -rn "$tag" .github/workflows | grep -v 'go test -tags '"$tag"' ./internal/' | grep -v '^[^:]*:[0-9]*: *#'; then
-            echo "::error::a workflow line other than the unit-test step names the $tag build tag"; exit 1
-          fi
+          scripts/check-workflows-for-test-tag-selftest.sh

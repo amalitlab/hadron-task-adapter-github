@@ -19,9 +19,9 @@ expect 1 "GOFLAGS carrying the tag" "        run: GOFLAGS=-tags=$tag go build ."
 expect 1 "the unit-test text followed by a comment-looking tail" "        run: go test -tags $tag ./internal/... # && go build -tags $tag ."
 expect 1 "the tag in an env value" "        env: { GOFLAGS: -tags=$tag }"
 # #19: an input the check cannot read is refused, not passed (it used to exit 0 on all of these).
-refuses() { # <name> <dir>   exits non-zero with a one-line reason on stderr, and prints nothing on stdout
+refuses() { # <name> <dir>   exits 2 (not 1: that is "the tag is named") with a one-line reason on stderr, and prints nothing on stdout
   out=$("$check" "$2" 2>"$tmp/err"); got=$?
-  if [ "$got" = 0 ] || [ -n "$out" ] || [ "$(wc -l < "$tmp/err")" != 1 ]; then echo "FAIL: $1: exit $got, stdout '$out', stderr lines $(wc -l < "$tmp/err")"; fail=1; fi
+  if [ "$got" != 2 ] || [ -n "$out" ] || [ "$(wc -l < "$tmp/err")" != 1 ]; then echo "FAIL: $1: exit $got, stdout '$out', stderr lines $(wc -l < "$tmp/err")"; fail=1; fi
 }
 mkdir "$tmp/empty" "$tmp/notyaml" "$tmp/nested"
 echo "name: x" > "$tmp/notyaml/readme.txt"

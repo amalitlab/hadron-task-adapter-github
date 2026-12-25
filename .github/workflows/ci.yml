@@ -47,6 +47,12 @@ jobs:
         run: go test -tags conformance_plainhttp ./internal/...
       - name: conformance (runs the built adapter against hadron-cli's published contract rules)
         run: cd conformance && go vet ./... && go test ./...
+      # The list-page test used to skip off Linux (#15): require that it ran and passed on this leg, by name.
+      - name: the list-page conformance test runs here, it is not skipped
+        run: |
+          cd conformance
+          go test -count=1 -v -run '^TestEveryListPageIsAcceptedAndThePagesAreAnOpaqueCursorChain$' ./... | tee "$RUNNER_TEMP/list-page.txt"
+          grep -q -- '--- PASS: TestEveryListPageIsAcceptedAndThePagesAreAnOpaqueCursorChain' "$RUNNER_TEMP/list-page.txt"
       - name: cross-build the release targets
         if: matrix.os == 'ubuntu-latest'
         run: |

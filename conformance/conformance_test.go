@@ -63,6 +63,9 @@ func fakeGitHub(t *testing.T) *httptest.Server {
 func buildAdapter(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "hadron-task-adapter-github")
+	if runtime.GOOS == "windows" {
+		bin += ".exe" // Windows will not execute a file without it
+	}
 	// Built from the adapter's own module (the parent directory).
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	cmd.Dir = ".."

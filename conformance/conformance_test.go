@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,6 +63,9 @@ func fakeGitHub(t *testing.T) *httptest.Server {
 func buildAdapter(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "hadron-task-adapter-github")
+	if runtime.GOOS == "windows" {
+		bin += ".exe" // Windows will not execute a file without it
+	}
 	// Built from the adapter's own module (the parent directory).
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	cmd.Dir = ".."
@@ -91,10 +95,10 @@ func newHarnessFor(t *testing.T, config string) *harness {
 	if err := os.WriteFile(certFile, pemBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &harness{bin: buildAdapter(t), env: []string{
+	return &harness{bin: buildAdapter(t), env: append([]string{
 		"SSL_CERT_FILE=" + certFile, "GITHUB_ADAPTER_CONFIG=" + cfg, "GITHUB_TOKEN=ghp_conformance", "GITHUB_API_URL=" + srv.URL, "GITHUB_GRAPHQL_URL=" + srv.URL + "/graphql",
 		"PATH=" + os.Getenv("PATH"), // the CLI removes every HADRON_* variable: none is given
-	}}
+	}, windowsEnv()...)}
 }
 
 // run calls the adapter as `<exe> <call>` with one JSON request on stdin.
@@ -144,6 +148,13 @@ func TestDescribeIsAcceptedByTheRunnersRules(t *testing.T) {
 }
 
 func TestEveryListPageIsAcceptedAndThePagesAreAnOpaqueCursorChain(t *testing.T) {
+	// This is the one test that reaches the fake GitHub, which is TLS with a certificate made for the run and trusted through
+	// SSL_CERT_FILE. Go reads that variable on Linux only: the macOS and Windows verifiers use the system store, so the
+	// handshake fails with "bad certificate" there. Trusting a run's own CA on those hosts needs an adapter setting for an
+	// extra CA, which is a feature, not a test fix (#12 item 4 follow-up). The other conformance tests do run there.
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake's certificate is trusted through SSL_CERT_FILE, which Go honours on Linux only")
+	}
 	h := newHarness(t)
 	seenCursor := map[string]bool{"": true}
 	seenItem := map[string]bool{}
@@ -225,4 +236,20 @@ func TestARefusalIsANonZeroExitWithOneLineOnStderrAndNothingOnStdout(t *testing.
 			t.Errorf("%s: stderr must be one actionable line, got %q", name, errText)
 		}
 	}
+}
+
+// windowsEnv is what a Go program needs from the environment on Windows: SYSTEMROOT for the network stack (without it
+// every dial fails) and APPDATA for the user-config lookups. Elsewhere nothing is added. The harness gives the adapter
+// no other inherited variable (#12 item 4).
+func windowsEnv() []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	var env []string
+	for _, k := range []string{"SYSTEMROOT", "APPDATA"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }

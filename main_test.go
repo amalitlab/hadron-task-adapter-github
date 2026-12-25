@@ -19,6 +19,8 @@ func runCall(t *testing.T, env map[string]string, args []string, stdin string) (
 	errf, _ := os.Create(filepath.Join(dir, "err"))
 	code := run(args, in, out, errf, func(k string) string { return env[k] })
 	rd := func(f *os.File) string { b, _ := os.ReadFile(f.Name()); return string(b) }
+	// Windows cannot delete an open file, and TempDir's cleanup runs after these (registered later, they run first).
+	t.Cleanup(func() { _ = in.Close(); _ = out.Close(); _ = errf.Close() })
 	return code, rd(out), rd(errf)
 }
 

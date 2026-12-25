@@ -392,7 +392,11 @@ func (a *Adapter) markTracked(ctx context.Context, q *request) (any, error) {
 		return nil, err
 	}
 	if a.Config.Comment { // read everything a refusal could come from before ANY write, so a refusal changes nothing
-		if _, err := a.ownComments(ctx, repo, n); err != nil { // identity, and a comment list the scan can complete
+		own, total, err := a.scanComments(ctx, repo, n) // identity, and a comment list the scan can complete
+		if err != nil {
+			return nil, err
+		}
+		if err := roomForOwnComment(own, total, repo, n); err != nil {
 			return nil, err
 		}
 	}
@@ -556,13 +560,21 @@ func (a *Adapter) resolveOwnLogin(ctx context.Context) (string, error) {
 // written by the adapter's own account, oldest first. A marker in someone
 // else's comment is only text.
 func (a *Adapter) ownComments(ctx context.Context, repo string, n int) ([]Comment, error) {
+	own, _, err := a.scanComments(ctx, repo, n)
+	return own, err
+}
+
+// scanComments is ownComments that also returns how many comments the issue
+// has (the scan is complete or it refuses). An issue with exactly the scan
+// bound of comments is complete (#12), and one more comment would be past it.
+func (a *Adapter) scanComments(ctx context.Context, repo string, n int) ([]Comment, int, error) {
 	login, err := a.ownLogin(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	all, err := a.Client.ListComments(ctx, repo, n, 10)
+	all, err := a.Client.ListComments(ctx, repo, n, commentScanPages)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var own []Comment
 	for _, c := range all {
@@ -571,7 +583,17 @@ func (a *Adapter) ownComments(ctx context.Context, repo string, n int) ([]Commen
 		}
 	}
 	sort.Slice(own, func(i, j int) bool { return own[i].ID < own[j].ID })
-	return own, nil
+	return own, len(all), nil
+}
+
+// roomForOwnComment refuses when the adapter has no comment on the issue and
+// the issue already holds the scan bound of comments: a new one would be the
+// first past it, which no later scan could read back.
+func roomForOwnComment(own []Comment, total int, repo string, n int) error {
+	if len(own) == 0 && total >= commentScanCap {
+		return commentLimit{&Refusal{Code: ExitRefused, Msg: fmt.Sprintf("%s#%d already has %d comments and none is the adapter's, so a new one would be past what the adapter can scan; nothing was changed", repo, n, total)}}
+	}
+	return nil
 }
 
 // upsertComment keeps exactly one adapter comment on the issue: it edits the
@@ -579,8 +601,11 @@ func (a *Adapter) ownComments(ctx context.Context, repo string, n int) ([]Commen
 // concurrent mark created another, keeps the oldest and deletes the extras
 // (its own comments only), so two simultaneous marks end with one comment.
 func (a *Adapter) upsertComment(ctx context.Context, repo string, n int, body string) error {
-	own, err := a.ownComments(ctx, repo, n)
+	own, total, err := a.scanComments(ctx, repo, n)
 	if err != nil {
+		return err
+	}
+	if err := roomForOwnComment(own, total, repo, n); err != nil {
 		return err
 	}
 	if len(own) == 0 {
@@ -601,11 +626,11 @@ func (a *Adapter) upsertComment(ctx context.Context, repo string, n int, body st
 			return &Refusal{Code: ExitRefused, Msg: who + "; it was removed. Set commentAuthor to the credential's login"}
 		}
 		own, err = a.ownComments(ctx, repo, n)
-		// Accepted limitation (coordinator ruling, PR #3; tracked in adapter issue
-		// #5): past the 1,000-comment scan bound the adapter cannot verify that its
-		// comment is unique, so the first mark that crosses the bound succeeds on
-		// the comment GitHub named, and any later mark or untrack on that issue
-		// refuses by design (the README documents the refusal).
+		// Past the 1,000-comment scan bound (a concurrent writer took the last
+		// place, so the read-back sees 1,001) the adapter cannot verify that its
+		// comment is unique, so this mark succeeds on the comment GitHub named, and
+		// any later mark or untrack on that issue refuses (the README documents it).
+		// Exactly 1,000 comments is inside the bound (#12): the read-back is complete.
 		var lim commentLimit
 		if errors.As(err, &lim) { // the comment list is past the scan bound, but the write is known: GitHub named it
 			own, err = []Comment{created}, nil

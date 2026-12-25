@@ -68,10 +68,10 @@ func TestConfigPathOrder(t *testing.T) {
 	if p, _ := ConfigPath(env(map[string]string{ConfigEnv: "/x/c.json", "XDG_CONFIG_HOME": "/xdg"}), home); p != "/x/c.json" {
 		t.Errorf("env wins: %s", p)
 	}
-	if p, _ := ConfigPath(env(map[string]string{"XDG_CONFIG_HOME": "/xdg"}), home); p != "/xdg/hadron-task-adapter-github/config.json" {
+	if p, _ := ConfigPath(env(map[string]string{"XDG_CONFIG_HOME": "/xdg"}), home); p != filepath.Join("/xdg", "hadron-task-adapter-github", "config.json") {
 		t.Errorf("xdg: %s", p)
 	}
-	if p, _ := ConfigPath(env(nil), home); p != "/home/u/.config/hadron-task-adapter-github/config.json" {
+	if p, _ := ConfigPath(env(nil), home); p != filepath.Join("/home/u", ".config", "hadron-task-adapter-github", "config.json") {
 		t.Errorf("home: %s", p)
 	}
 	if _, err := ConfigPath(env(nil), func() (string, error) { return "", os.ErrNotExist }); err == nil {

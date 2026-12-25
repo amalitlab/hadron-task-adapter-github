@@ -8,25 +8,45 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run it supersedes. A run on main is never cancelled: its group is the
+# unique run id, so each push to main keeps its own run.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           # The conformance module pins hadron-cli, which sets the toolchain.
           go-version-file: conformance/go.mod
+      # gofmt and the cross-build run once, on ubuntu: a Windows checkout may hold CRLF line ends, which gofmt would list.
       - name: gofmt
+        if: matrix.os == 'ubuntu-latest'
         run: test -z "$(gofmt -l .)"
       - name: vet
         run: go vet ./...
       - name: test
-        run: go test -race ./...
+        # -race only on ubuntu (the race detector needs cgo, which the other legs do not need to provide).
+        run: go test ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }} ./...
+      # On macos and windows one test skips itself: it needs the adapter to trust the fake's TLS certificate through
+      # SSL_CERT_FILE, which Go honours on Linux only (conformance_test.go says so).
       - name: conformance (runs the built adapter against hadron-cli's published contract rules)
         run: cd conformance && go vet ./... && go test ./...
       - name: cross-build the release targets
+        if: matrix.os == 'ubuntu-latest'
         run: |
           for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null .

@@ -25,12 +25,19 @@ refuses() { # <name> <dir>   exits non-zero with a one-line reason on stderr, an
 }
 mkdir "$tmp/empty" "$tmp/notyaml" "$tmp/nested"
 echo "name: x" > "$tmp/notyaml/readme.txt"
-echo "name: x" > "$tmp/plain-file"
+echo "name: x" > "$tmp/plain-file"; echo "name: x" > "$tmp/lone.yml"
 refuses "a missing directory" "$tmp/does-not-exist"
 refuses "a path that is a file" "$tmp/plain-file"
+refuses "a path that is itself a .yml file" "$tmp/lone.yml"
 refuses "an empty directory" "$tmp/empty"
 refuses "a directory with no yml or yaml file" "$tmp/notyaml"
 refuses "a directory holding only an empty subdirectory" "$tmp/nested"
+# A grep error (an unreadable file) fails the check; root reads everything, so this case needs another user.
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$tmp/unreadable"; printf 'name: x\n' > "$tmp/unreadable/a.yml"; chmod 000 "$tmp/unreadable/a.yml"
+  refuses "an unreadable workflow file (a grep error)" "$tmp/unreadable"
+  chmod 600 "$tmp/unreadable/a.yml"
+fi
 # A directory with a yaml file that names no tag still passes, and so does .yaml.
 mkdir "$tmp/ok"; printf 'name: x\n' > "$tmp/ok/a.yaml"; "$check" "$tmp/ok" >/dev/null 2>&1 || { echo "FAIL: a clean .yaml directory is refused"; fail=1; }
 "$check" "$here/../.github/workflows" || { echo "FAIL: the real workflows are reported"; fail=1; }

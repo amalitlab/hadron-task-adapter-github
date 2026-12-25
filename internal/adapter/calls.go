@@ -120,7 +120,7 @@ func Describe() map[string]any {
 		"contractVersion": ContractVersion,
 		"calls":           Calls,
 		"filters":         []string{"for"},
-		"order":           "oldest-first",
+		"order":           "by repository (the config's order), oldest-first within each repository, then number",
 	}
 }
 
@@ -197,33 +197,50 @@ func (a *Adapter) listUntracked(ctx context.Context, q *request) (any, error) {
 		teamLabel = l
 	}
 	var after *cursorKey
+	first := 0 // the repository the page starts in: the cursor's, else the first
 	if q.Cursor != nil && *q.Cursor != "" {
 		k, err := decodeCursor(*q.Cursor, "list-untracked")
 		if err != nil {
 			return nil, err
 		}
+		first = -1
+		for i, repo := range a.Config.Repositories {
+			if repo == k.Repo {
+				first = i
+				break
+			}
+		}
+		if first < 0 { // a repository the config no longer lists: not a position this configuration can resume
+			return nil, &Refusal{Code: ExitUsage, Msg: "the cursor is not one this adapter issued"}
+		}
 		after = &k
 	}
-	var all []Issue
-	for _, repo := range a.Config.Repositories {
-		issues, err := a.Client.ReadIssues(ctx, repo, []string{"OPEN"}, "", a.Config.maxPages())
+	// Repository by repository, in the config's order, each oldest first (then number): a page reads only the repositories it
+	// draws from, starting at the cursor's, and stops once it holds one item more than the page (that item is only the proof
+	// that a next page exists). It reads exactly what the full listing read before: the open issues of a configured repository.
+	var rest []Issue
+	for i := first; i < len(a.Config.Repositories) && len(rest) <= limit; i++ {
+		issues, err := a.Client.ReadIssues(ctx, a.Config.Repositories[i], []string{"OPEN"}, "", a.Config.maxPages())
 		if err != nil {
 			return nil, err
 		}
+		var mine []Issue
 		for _, is := range issues {
 			if a.Config.passes(is.Labels, teamLabel) {
-				all = append(all, is)
+				mine = append(mine, is)
 			}
 		}
-	}
-	sort.Slice(all, func(i, j int) bool { return lessCreated(all[i], all[j]) })
-	start := 0
-	if after != nil {
-		for start < len(all) && !after.before(all[start]) {
-			start++
+		sort.Slice(mine, func(x, y int) bool { return lessCreated(mine[x], mine[y]) })
+		for _, is := range mine {
+			if i == first && after != nil && !after.before(is) {
+				continue
+			}
+			if len(rest) > limit {
+				break
+			}
+			rest = append(rest, is)
 		}
 	}
-	rest := all[start:]
 	more := len(rest) > limit
 	if more {
 		rest = rest[:limit]

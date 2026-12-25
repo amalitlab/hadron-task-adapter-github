@@ -320,16 +320,19 @@ func (c *Config) normalizeRepoAliases() error {
 	}
 	sort.Strings(froms)
 	canon, former := map[string]string{}, map[string]string{}
+	// What the operator wrote for each alias, trimmed, for the messages; cfs is the canonical keys in sorted order.
+	wrote := map[string][2]string{}
+	cfs := make([]string, 0, len(froms))
 	for _, from := range froms {
 		to := c.RepoAliases[from]
 		f, t := strings.TrimSpace(from), strings.TrimSpace(to)
 		lf, lt := strings.ToLower(f), strings.ToLower(t)
 		if !validRepo(lf) || !validRepo(lt) {
-			return fmt.Errorf("repoAliases %q: %q is not owner/name", from, to)
+			return fmt.Errorf("repoAliases %q: %q is not owner/name", f, t)
 		}
 		cf, ct := c.canonOwner(lf), c.canonOwner(lt)
 		if cf == ct {
-			return fmt.Errorf("repoAliases maps %q to itself (or to the same repository under a renamed owner)", from)
+			return fmt.Errorf("repoAliases maps %q to itself (or to the same repository under a renamed owner)", f)
 		}
 		if _, dup := canon[cf]; dup {
 			return fmt.Errorf("repoAliases names %q twice (repositories are compared without regard to case or a renamed owner)", cf)
@@ -338,10 +341,14 @@ func (c *Config) normalizeRepoAliases() error {
 			return fmt.Errorf("repoAliases maps %q and %q to the same repository %q", other, f, ct)
 		}
 		canon[cf], former[ct] = ct, f
+		wrote[cf] = [2]string{f, t}
+		cfs = append(cfs, cf)
 	}
-	for from, to := range canon {
-		if _, chained := canon[to]; chained {
-			return fmt.Errorf("repoAliases maps %q to %q, which is itself an alias: point it at the current repository", from, to)
+	// In sorted order of the canonical names (not the raw keys, whose padding would reorder them), so the alias an error names is the same on every run.
+	sort.Strings(cfs)
+	for _, cf := range cfs {
+		if _, chained := canon[canon[cf]]; chained {
+			return fmt.Errorf("repoAliases maps %q to %q, which is itself an alias: point it at the current repository", wrote[cf][0], wrote[cf][1])
 		}
 	}
 	c.repoCanon, c.repoFormer = canon, former
@@ -395,8 +402,8 @@ func (c *Config) issuedURL(url string) string {
 	if c.ExternalIDOwner == "" {
 		return url
 	}
-	cur := c.canonRepo(parts[1] + "/x")
-	idCur := c.canonRepo(c.ExternalIDOwner + "/x")
+	cur := c.canonOwner(parts[1] + "/x") // only the owner is mapped here, so the dummy name is never looked up in RepoAliases
+	idCur := c.canonOwner(c.ExternalIDOwner + "/x")
 	if cur != idCur { // an owner outside the alias group keeps its own
 		return url
 	}
